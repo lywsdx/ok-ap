@@ -14,9 +14,9 @@
 
 在「子会话」页连接桌面，等待 Edge 全屏打开后在该会话中登录、进入串流。
 画面通过子会话页显示，代理使用 Windows Graphics Capture 取帧，并在子会话内发送输入。
-默认浏览器资料目录为 `user_data/cloud/edge-profile`，可用 `--profile` 指定。此模式不支持 `--check` 和 `--enter`。
+默认浏览器资料目录为 `user_data/cloud/edge-profile`，可用 `--profile` 指定。
+此模式不支持 `--check` 和 `--enter`。
 停止使用时先在云游戏页面退出串流，确认计时结束后再关闭程序。
-
 
 ## 从游戏窗口选择云游戏
 
