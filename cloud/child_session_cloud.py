@@ -388,12 +388,13 @@ class ChildSessionCloud:
                     if not self._close_local_game():
                         raise RuntimeError("子会话里的本地游戏没有退出。")
                     check_cancelled()
+                    # A partial shutdown still requires cleanup before releasing exclusivity.
+                    self._edge_owned = True
                     if not self._close_edge(wait=True):
                         raise RuntimeError("子会话里的旧 Edge 没有退出。")
                     if not self._configure(EDGE_SPEC):
                         raise RuntimeError("无法配置子会话的窗口目标。")
                     check_cancelled()
-                    self._edge_owned = True
                     if not self._window_exists() and not self._launch_edge(exe, check_cancelled):
                         raise RuntimeError("子会话里没有启动云游戏浏览器。")
                 if not self._wait_for_window(LAUNCH_TIMEOUT, check_cancelled):

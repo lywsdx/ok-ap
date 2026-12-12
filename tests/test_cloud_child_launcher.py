@@ -87,6 +87,28 @@ class RuntimeTests(unittest.TestCase):
         client.call.assert_not_called()
         client.try_call.assert_called_once_with("ping")
 
+    def test_failed_edge_shutdown_keeps_exclusivity_until_retry(self):
+        from cloud import child_session_cloud as backend
+
+        cloud = backend.ChildSessionCloud(MagicMock(), Path("p"), threading.Event())
+        with (
+            patch.object(backend, "edge_path", return_value="msedge.exe"),
+            patch.object(backend, "block_child_session_game_autolaunch") as block,
+            patch.object(cloud, "_close_local_game", return_value=True),
+            patch.object(cloud, "_close_edge", side_effect=[False, False, True]) as close,
+            patch.object(cloud, "_configure", return_value=True),
+            patch.object(cloud, "_launch_edge") as launch,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "旧 Edge"):
+                cloud.connect(MagicMock())
+            launch.assert_not_called()
+            self.assertEqual(cloud._state, backend.STATE_CLEANUP_PENDING)
+            block.assert_called_once_with(True)
+            self.assertTrue(cloud.disconnect())
+            self.assertEqual(close.call_count, 3)
+            self.assertEqual(cloud._state, backend.STATE_DISCONNECTED)
+            block.assert_called_with(False)
+
     def test_stop_restores_target_and_releases_exclusivity(self):
         from cloud import child_session_cloud as backend
 
