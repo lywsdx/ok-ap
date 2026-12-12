@@ -1,5 +1,6 @@
 """Tests for the child-session cloud backend (``main_cloud.py --backend child``)."""
 
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -29,6 +30,104 @@ class ConfigureTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        config = patch.object(child_launcher, "Config", return_value={"exclusive_confirmed": True})
+        config.start()
+        self.addCleanup(config.stop)
+
+    def test_refusal_never_contacts_agent(self):
+        runtime = child_launcher.ChildCloudRuntime(Path("p"))
+        runtime.confirmed["exclusive_confirmed"] = False
+        with (
+            patch.object(child_launcher, "og") as og,
+            patch.object(child_launcher, "_confirm_exclusive", return_value=False),
+        ):
+            og.executor = None
+            with self.assertRaises(child_launcher.StartCancelled):
+                runtime.ensure_started()
+            og.device_manager.child_session_client.assert_not_called()
+            self.assertFalse(runtime.confirmed["exclusive_confirmed"])
+            self.assertTrue(runtime.stop())
+
+    def test_cancel_during_agent_wait(self):
+        for reachable in (True, False):
+            runtime = child_launcher.ChildCloudRuntime(Path("p"))
+            cancel = threading.Event()
+            with (
+                patch.object(child_launcher, "og") as og,
+                patch.object(child_launcher.communicate, "child_session_connect"),
+            ):
+                og.executor = None
+                client = og.device_manager.child_session_client.return_value
+                client.try_call.return_value = None
+
+                def wait(timeout, exit_event, cancelled):
+                    cancel.set()
+                    self.assertTrue(cancelled())
+                    return reachable
+
+                client.wait_until_reachable.side_effect = wait
+                with self.assertRaises(child_launcher.StartCancelled):
+                    runtime.ensure_started(cancel.is_set)
+                client.call.assert_not_called()
+                client.try_call.assert_called_once_with("ping")
+                self.assertIsNone(runtime.cloud)
+
+    def test_cancel_inside_launch_lock_does_not_kill_or_launch(self):
+        from cloud import child_session_cloud as backend
+
+        client = MagicMock()
+        cloud = backend.ChildSessionCloud(client, Path("p"), threading.Event())
+        with (
+            patch.object(backend, "edge_path", return_value="msedge.exe"),
+            self.assertRaises(child_launcher.StartCancelled),
+        ):
+            cloud.connect(MagicMock(side_effect=child_launcher.StartCancelled))
+        self.assertTrue(cloud.disconnect())
+        client.call.assert_not_called()
+        client.try_call.assert_called_once_with("ping")
+
+    def test_stop_restores_target_and_releases_exclusivity(self):
+        from cloud import child_session_cloud as backend
+
+        runtime = child_launcher.ChildCloudRuntime(Path("p"))
+        cloud = backend.ChildSessionCloud(MagicMock(), Path("p"), threading.Event())
+        runtime.cloud = cloud
+        cloud._state = backend.STATE_CONNECTED
+        cloud._edge_owned = True
+        interaction = MagicMock()
+        cloud.interaction = interaction
+        with (
+            patch.object(backend, "block_child_session_game_autolaunch") as block,
+            patch.object(cloud, "_close_edge", return_value=True) as close,
+            patch.object(cloud, "_configure", return_value=True) as configure,
+        ):
+            self.assertTrue(runtime.stop())
+            interaction.release_inputs.assert_called_once_with()
+            close.assert_called_once_with(wait=True)
+            configure.assert_called_once_with(backend.GAME_SPEC)
+            block.assert_called_once_with(False)
+            self.assertIsNone(runtime.cloud)
+
+    def test_stale_mouse_up_is_ignored(self):
+        from cloud.child_session_cloud import CloudChildSessionInteraction
+
+        interaction = MagicMock()
+        interaction._destroying = True
+        self.assertFalse(CloudChildSessionInteraction.mouse_up(interaction))
+        interaction._call_ok.assert_not_called()
+
+    def test_edge_launch_does_not_request_game_login(self):
+        from src.interaction.child_session import track_child_session_launch
+
+        manager, callback = MagicMock(), MagicMock()
+        client = manager.child_session_client()
+        with track_child_session_launch(manager, callback):
+            client.call("launch", path="C:/Edge/msedge.exe")
+            callback.assert_not_called()
+            client.call("launch", path="C:/game.exe")
+            callback.assert_called_once()
+
     def tearDown(self):
         child_launcher._runtime = None
 
@@ -117,7 +216,15 @@ class PatchTests(unittest.TestCase):
         saved_start = StartController._start_child_session
         try:
             runtime = MagicMock()
+            self.addCleanup(delattr, manager.DeviceManager, "_cloud_child_runtime")
             child_launcher._patch_device_manager(runtime)
+            dm = MagicMock()
+            host_window = dm.hwnd_window
+            for _ in range(6):
+                manager.DeviceManager._use_child_session_capture(dm)
+                self.assertIs(dm._pc_hwnd_window, host_window)
+                dm.hwnd_window = dm._pc_hwnd_window
+                dm._pc_hwnd_window = None
             self.assertEqual(manager.find_hwnd("t", ["a"], 1920, 1080), (None, 0, None, 0, 0, 0, 0, []))
             self.assertEqual(window_tracker.find_hwnd("t", ["a"], 1920, 1080), (None, 0, None, 0, 0, 0, 0, []))
         finally:

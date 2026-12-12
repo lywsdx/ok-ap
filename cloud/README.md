@@ -5,6 +5,19 @@
 并为现有任务提供 1920 × 1080 的游戏坐标。
 [官方云游戏](https://azurpromilia.manjuu.com/cloudgame/play)
 
+## 在 Windows 子会话中启动云游戏
+
+源码版可运行 `uv run python main_cloud.py --backend child`。这是独立启动入口，默认的浏览器模式和普通窗口列表保持原样。
+请使用专用子会话，先保存工作。首次连接会请求确认，默认选择取消。确认后会记住选择。
+**每次连接都会尝试关闭同一子会话中的本地游戏和所有 Edge 窗口**，包括使用其他浏览器配置的窗口。
+当前子会话代理按进程名识别目标，无法隔离同一会话中的其他 Edge 实例。
+
+在「子会话」页连接桌面，等待 Edge 全屏打开后在该会话中登录、进入串流。
+画面通过子会话页显示，代理使用 Windows Graphics Capture 取帧，并在子会话内发送输入。
+默认浏览器资料目录为 `user_data/cloud/edge-profile`，可用 `--profile` 指定。此模式不支持 `--check` 和 `--enter`。
+停止使用时先在云游戏页面退出串流，确认计时结束后再关闭程序。
+
+
 ## 从游戏窗口选择云游戏
 
 1. 在已安装 Microsoft Edge 的 Windows x64 上照常启动 ok-ap。

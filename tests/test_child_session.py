@@ -293,6 +293,24 @@ class TestChildSessionAgentEnhancements(unittest.TestCase):
 
         child_session_agent.install_agent_enhancements()
 
+    def test_unknown_target_session_is_incomplete_only_for_live_candidates(self):
+        agent = cast(Any, object.__new__(agent_server.Agent))
+        agent.session = 6
+        agent.window = Mock(exe_names=["msedge.exe"])
+        for name, running, complete in (
+            ("msedge.exe", True, False),
+            ("msedge.exe", False, True),
+            ("system", True, True),
+        ):
+            proc = Mock(info={"pid": 123, "name": name})
+            proc.is_running.return_value = running
+            with (
+                patch("psutil.process_iter", return_value=[proc]),
+                patch.object(win_api, "process_session_id", return_value=None),
+            ):
+                reply, _ = agent.handle("process_list", {})
+                self.assertEqual(reply["complete"], complete)
+
     def test_move_relative_uses_send_input_with_steps(self):
         inp = cast(Any, object.__new__(agent_input.Input))
         inp._front = Mock()
@@ -687,6 +705,13 @@ class TestChildSessionHostPatch(unittest.TestCase):
         client.try_calls.clear()
         dm.stop_hwnd()
         self.assertEqual(client.try_calls, [("kill_game", {})])
+
+        runtime = Mock()
+        client.try_calls.clear()
+        with patch.object(type(dm), "_cloud_child_runtime", runtime, create=True):
+            dm.stop_hwnd()
+            runtime.stop.assert_called_once_with()
+            self.assertEqual(client.try_calls, [])
 
         # 6. _report_child_session_window syncs full_path.
         window._info = {

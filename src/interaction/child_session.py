@@ -133,7 +133,7 @@ def track_child_session_launch(device_manager, on_launch: Callable[[], None]):
 
     def tracked_call(cmd, *args, **kwargs):
         result = original_call(cmd, *args, **kwargs)
-        if cmd == "launch":
+        if cmd == "launch" and os.path.basename(kwargs.get("path") or "").lower() != "msedge.exe":
             on_launch()
         return result
 

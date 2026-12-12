@@ -560,9 +560,16 @@ def install_agent_enhancements() -> None:
 
             names: list[str] = []
             complete = True
+            targets = {name.lower() for name in (self.window.exe_names or ())}
             for proc in psutil.process_iter(["pid", "name"]):
                 try:
-                    if win_api.process_session_id(proc.info["pid"]) == self.session:
+                    session_id = win_api.process_session_id(proc.info["pid"])
+                    if session_id is None:
+                        name = proc.info["name"]
+                        if (not name or name.lower() in targets) and proc.is_running():
+                            complete = False
+                        continue
+                    if session_id == self.session:
                         name = proc.info["name"]
                         if name is None:
                             # psutil can substitute None for an unreadable attribute.

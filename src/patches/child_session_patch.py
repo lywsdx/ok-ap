@@ -268,6 +268,11 @@ def install_child_session_patch() -> None:
 
     @wraps(original_stop_hwnd)
     def stop_hwnd(self):
+        cloud_runtime = getattr(type(self), "_cloud_child_runtime", None)
+        if cloud_runtime is not None:
+            if not cloud_runtime.stop():
+                logger.error("cloud child session cleanup failed; keeping it for a retry")
+            return
         if is_child_session_window(self.hwnd_window):
             logger.info("stop_hwnd in child session")
             self.child_session_client().try_call("kill_game")

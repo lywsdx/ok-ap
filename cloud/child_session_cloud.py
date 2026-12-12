@@ -170,6 +170,10 @@ class CloudChildSessionInteraction(GameChildSessionInteraction):
             x, y = self._scale_point(x, y)
         return super().mouse_down(x, y, name=name, key=key)
 
+    @_guarded
+    def mouse_up(self, key="left", name=None):
+        return super().mouse_up(key=key, name=name)
+
     def move(self, x, y):
         if self._destroying:
             return False
@@ -261,6 +265,7 @@ class ChildSessionCloud:
         self.capture = None
         self.interaction = None
         self._state = STATE_DISCONNECTED
+        self._edge_owned = False
         self._lock = threading.RLock()
 
     # --- agent calls -----------------------------------------------------------
@@ -340,9 +345,10 @@ class ChildSessionCloud:
             time.sleep(WINDOW_POLL)
         return self._window_exists() is False
 
-    def _wait_for_window(self, timeout: float) -> bool:
+    def _wait_for_window(self, timeout: float, check_cancelled) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and not self.exit_event.is_set():
+            check_cancelled()
             if self._window_is_edge():
                 return True
             time.sleep(WINDOW_POLL)
@@ -361,7 +367,7 @@ class ChildSessionCloud:
 
     # --- lifecycle -------------------------------------------------------------
 
-    def connect(self):
+    def connect(self, check_cancelled):
         """Stop the local game, open the cloud lobby in Edge, return capture/interaction."""
         with self._lock:
             if self._state == STATE_CONNECTED and self._window_exists() is True:
@@ -374,19 +380,23 @@ class ChildSessionCloud:
             if not exe:
                 raise RuntimeError("没有找到 Microsoft Edge，无法在子会话里打开云游戏。")
 
-            self._state = STATE_CONNECTING
             try:
                 with child_session_game_autolaunch_lock():
+                    check_cancelled()
+                    self._state = STATE_CONNECTING
                     block_child_session_game_autolaunch(True)
                     if not self._close_local_game():
                         raise RuntimeError("子会话里的本地游戏没有退出。")
+                    check_cancelled()
                     if not self._close_edge(wait=True):
                         raise RuntimeError("子会话里的旧 Edge 没有退出。")
                     if not self._configure(EDGE_SPEC):
                         raise RuntimeError("无法配置子会话的窗口目标。")
-                    if not self._window_exists() and not self._launch_edge(exe):
+                    check_cancelled()
+                    self._edge_owned = True
+                    if not self._window_exists() and not self._launch_edge(exe, check_cancelled):
                         raise RuntimeError("子会话里没有启动云游戏浏览器。")
-                if not self._wait_for_window(LAUNCH_TIMEOUT):
+                if not self._wait_for_window(LAUNCH_TIMEOUT, check_cancelled):
                     raise RuntimeError("子会话里没有等到云游戏浏览器窗口。")
 
                 window = ChildSessionWindow(self.client, self.exit_event)
@@ -403,11 +413,12 @@ class ChildSessionCloud:
                 self._cleanup()
                 raise
 
-    def _launch_edge(self, exe: str) -> bool:
+    def _launch_edge(self, exe: str, check_cancelled) -> bool:
         """Start Edge; a lingering previous instance may report already_running."""
         args = launch_arguments(self.profile)
         cwd = os.path.dirname(self.profile)
         for attempt in (1, 2):
+            check_cancelled()
             reply = self._call("launch", path=exe, args=args, cwd=cwd)
             if reply is None:
                 return False  # the agent call failed; do not guess
@@ -416,6 +427,7 @@ class ChildSessionCloud:
             if attempt == 1:
                 # A previous Edge is still shutting down. Clean it up and confirm it
                 # is really gone before the single retry.
+                check_cancelled()
                 if not self._close_edge(wait=True):
                     return False
                 if not self._configure(EDGE_SPEC):
@@ -469,7 +481,9 @@ class ChildSessionCloud:
                 except Exception as exc:
                     released = False
                     logger.warning(f"releasing input failed: {exc}")
-        closed = self._close_edge(wait=wait_edge)
+        closed = not self._edge_owned or self._close_edge(wait=wait_edge)
+        if closed:
+            self._edge_owned = False
         restored = self._configure(GAME_SPEC)
         if released and closed and restored:
             self._state = STATE_DISCONNECTED

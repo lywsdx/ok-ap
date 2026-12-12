@@ -16,6 +16,7 @@ are untouched.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import threading
 from pathlib import Path
 
@@ -33,6 +34,33 @@ DEFAULT_PROFILE = CLOUD_PROFILE_DIR
 AGENT_TIMEOUT = 90.0
 
 
+class StartCancelled(Exception):
+    """The user declined exclusive access or cancelled the pending start."""
+
+
+def _confirm_exclusive() -> bool:
+    # Startup runs on a worker thread. Use a native dialog with Cancel as default.
+    return (
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "云游戏需要独占此 Windows 子会话。每次连接都会关闭其中的本地游戏和所有 Edge 窗口，"
+            "未保存的内容可能丢失。请先保存工作。\n\n确定后将记住此选择。是否继续？",
+            "确认独占子会话",
+            0x00000001 | 0x00000030 | 0x00000100,
+        )
+        == 1
+    )
+
+
+def _install_window(manager, window):
+    from ok.device.capture_methods.child_session import ChildSessionWindow
+
+    current = manager.hwnd_window
+    if current is not None and not isinstance(current, ChildSessionWindow):
+        manager._pc_hwnd_window = current
+    manager.hwnd_window = window
+
+
 class ChildCloudRuntime:
     """Process-wide owner of the child-session cloud backend."""
 
@@ -47,9 +75,16 @@ class ChildCloudRuntime:
     def started(self) -> bool:
         return self.cloud is not None and self.cloud.connected()
 
-    def ensure_started(self) -> ChildSessionCloud:
+    def ensure_started(self, cancelled=None) -> ChildSessionCloud:
         """Connect the child session, start Edge, and install the adapters."""
         with self._lock:
+            exit_event = og.executor.exit_event if og.executor else threading.Event()
+
+            def check_cancelled():
+                if (exit_event is not None and exit_event.is_set()) or (cancelled and cancelled()):
+                    raise StartCancelled
+
+            check_cancelled()
             current = self.cloud
             if current is not None:
                 if current.connected():
@@ -62,20 +97,26 @@ class ChildCloudRuntime:
             manager = og.device_manager
             if manager is None:
                 raise RuntimeError("设备管理器未就绪。")
+            if self.confirmed.get("exclusive_confirmed") is not True:
+                if not _confirm_exclusive():
+                    raise StartCancelled
+                check_cancelled()
+                self.confirmed["exclusive_confirmed"] = True
             client = manager.child_session_client()
             if client.try_call("ping") is None:
                 logger.info("child session is not ready; asking the UI to connect")
                 communicate.child_session_connect.emit()  # ty: ignore[missing-attribute]
-                exit_event = og.executor.exit_event if og.executor else threading.Event()
-                if not client.wait_until_reachable(AGENT_TIMEOUT, exit_event):
+                reachable = client.wait_until_reachable(AGENT_TIMEOUT, exit_event, cancelled)
+                check_cancelled()
+                if not reachable:
                     raise RuntimeError("子会话未就绪。请先在「子会话」页连接，再重试。")
-            exit_event = og.executor.exit_event if og.executor else threading.Event()
+            check_cancelled()
             cloud = ChildSessionCloud(client, self.profile, exit_event)
             # Store the instance before connecting: a failed cleanup must stay
             # reachable from stop()/close() so it can be retried.
             self.cloud = cloud
             try:
-                cloud.connect()
+                cloud.connect(check_cancelled)
             except Exception:
                 self.cloud = None
                 if not cloud.disconnect():
@@ -92,7 +133,7 @@ class ChildCloudRuntime:
             return
         manager.capture_method = cloud.capture
         manager.interaction = cloud.interaction
-        manager.hwnd_window = cloud.window
+        _install_window(manager, cloud.window)
         manager.config["capture"] = "ChildSession"
         manager.config["interaction"] = "ChildSession"
         manager.device_dict.setdefault("pc", {}).update({"device": "windows", "connected": cloud.connected()})
@@ -144,7 +185,7 @@ def _patch_device_manager(runtime_obj: ChildCloudRuntime) -> None:
         if self.capture_method is not cloud.capture:
             self.capture_method = cloud.capture
         if self.hwnd_window is not cloud.window:
-            self.hwnd_window = cloud.window
+            _install_window(self, cloud.window)
         if self.interaction is not None:
             self.interaction.capture = self.capture_method
 
@@ -157,6 +198,7 @@ def _patch_device_manager(runtime_obj: ChildCloudRuntime) -> None:
         if not runtime_obj.stop():
             logger.error("cloud child session cleanup failed; keeping it for a retry")
 
+    manager.DeviceManager._cloud_child_runtime = runtime_obj  # ty: ignore[missing-attribute]
     manager.DeviceManager.stop_hwnd = stop_hwnd
 
     original_close = manager.DeviceManager.close
@@ -171,7 +213,10 @@ def _patch_device_manager(runtime_obj: ChildCloudRuntime) -> None:
 
     def _start_child_session(self, device, initial_refresh_done=False):
         try:
-            cloud = runtime_obj.ensure_started()
+            cloud = runtime_obj.ensure_started(self._cancelled)
+        except StartCancelled:
+            communicate.starting_emulator.emit(True, None, 0)  # ty: ignore[missing-attribute]
+            return False
         except Exception as exc:
             logger.error(f"cloud child session start failed: {exc}")
             communicate.starting_emulator.emit(True, str(exc), 0)  # ty: ignore[missing-attribute]
