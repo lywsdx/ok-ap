@@ -741,6 +741,9 @@ msgstr "El personaje se detuvo en ({x:.1f}, {z:.1f}), fuera del radio de llegada
 msgid "飞行高度或视角无法复核，已停止回放。"
 msgstr "No se pudo verificar la altitud o el ángulo de cámara. Se detuvo la reproducción."
 
+msgid "无法排除闪光奇波，已暂停，请检查画面。"
+msgstr "Puede haber un Kibo variocolor cerca. Se ha pausado la tarea para que revises la pantalla."
+
 msgid "发现闪光奇波！已停止操作，请前往捕捉。"
 msgstr "¡Kibo variocolor a la vista! La tarea se ha detenido para que puedas capturarlo."
 

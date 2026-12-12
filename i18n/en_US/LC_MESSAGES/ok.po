@@ -741,6 +741,9 @@ msgstr "The character stopped at ({x:.1f}, {z:.1f}), outside the arrival radius 
 msgid "飞行高度或视角无法复核，已停止回放。"
 msgstr "Could not verify flight height or camera angle. Replay stopped."
 
+msgid "无法排除闪光奇波，已暂停，请检查画面。"
+msgstr "A shiny Kibo may be nearby. Paused for you to check the screen."
+
 msgid "发现闪光奇波！已停止操作，请前往捕捉。"
 msgstr "Shiny Kibo spotted! The task has stopped so you can catch it."
 
